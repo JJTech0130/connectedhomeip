@@ -171,6 +171,11 @@ void BLEManagerImpl::HandleConnectFailed(CHIP_ERROR error)
 
 void BLEManagerImpl::CancelConnect(void)
 {
+    // The connect timeout can fire after the connection has already been torn down, in
+    // which case ble_gap_conn_cancel() faults inside the host rather than returning an
+    // error, so checking its return value is too late.
+    VerifyOrReturn(ble_gap_conn_active());
+
     int rc = ble_gap_conn_cancel();
     VerifyOrReturn(rc == 0, ChipLogError(Ble, "Failed to cancel connection rc=%d", rc));
 }
@@ -1656,7 +1661,11 @@ CHIP_ERROR BLEManagerImpl::HandleGAPCentralConnect(struct ble_gap_event * gapEve
             {
                 HandleGAPConnectionFailed(gapEvent, CHIP_ERROR_INTERNAL);
                 ChipLogError(DeviceLayer, "peer_add failed: %d", rc);
-                return CHIP_ERROR_INTERNAL;
+                // HandleGAPConnectionFailed() has already posted the failure event, which is
+                // how the controller learns of it. Returning an error as well reaches the
+                // caller's exit: path, which disables CHIPoBLE and deinitialises the BLE
+                // host, so a later attempt faults on a freed mutex.
+                return CHIP_NO_ERROR;
             }
 
             // Start the GATT discovery process
@@ -1665,13 +1674,18 @@ CHIP_ERROR BLEManagerImpl::HandleGAPCentralConnect(struct ble_gap_event * gapEve
             {
                 HandleGAPConnectionFailed(gapEvent, CHIP_ERROR_INTERNAL);
                 ChipLogError(DeviceLayer, "peer_disc_al failed: %d", rc);
-                return CHIP_ERROR_INTERNAL;
+                // HandleGAPConnectionFailed() has already posted the failure event, which is
+                // how the controller learns of it. Returning an error as well reaches the
+                // caller's exit: path, which disables CHIPoBLE and deinitialises the BLE
+                // host, so a later attempt faults on a freed mutex.
+                return CHIP_NO_ERROR;
             }
         }
         else
         {
             HandleGAPConnectionFailed(gapEvent, CHIP_ERROR_INTERNAL);
-            return CHIP_ERROR_INTERNAL;
+            // See above: reporting the failure twice tears down the BLE host.
+            return CHIP_NO_ERROR;
         }
     }
     return CHIP_NO_ERROR;
@@ -1701,8 +1715,17 @@ CHIP_ERROR BLEManagerImpl::HandleGAPConnect(struct ble_gap_event * gapEvent)
 #ifdef CONFIG_ENABLE_ESP32_BLE_CONTROLLER
     int rc;
 
+    // BLE_GAP_EVENT_CONNECT is delivered for failed connections as well, where
+    // conn_handle is not valid; let HandleGAPCentralConnect() report the status.
+    if (gapEvent->connect.status != 0)
+    {
+        return HandleGAPCentralConnect(gapEvent);
+    }
+
     rc = ble_gattc_exchange_mtu(gapEvent->connect.conn_handle, NULL, NULL);
-    if (rc != 0)
+    // BLE_HS_EALREADY means an MTU exchange is already in flight on this connection,
+    // which is not a failure; treating it as one drops a working link.
+    if (rc != 0 && rc != BLE_HS_EALREADY)
     {
         return CHIP_ERROR_INTERNAL;
     }
