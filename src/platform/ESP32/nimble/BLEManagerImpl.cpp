@@ -186,16 +186,28 @@ void BLEManagerImpl::HandleConnectTimeout(chip::System::Layer *, void * context)
     BLEManagerImpl::HandleConnectFailed(CHIP_ERROR_TIMEOUT);
 }
 
+/* micromatter: 0 = public, 1 = random, 0xff = infer. Defined in main/mm_pair.cpp and
+   settable from the console, so address-type variants can be tried without reflashing. */
+extern "C" uint8_t mm_ble_own_addr_type;
+
 void BLEManagerImpl::ConnectDevice(const ble_addr_t & addr, uint16_t timeout)
 {
     int rc;
     uint8_t ownAddrType;
 
-    rc = ble_hs_id_infer_auto(0, &ownAddrType);
-    if (rc != 0)
+    if (mm_ble_own_addr_type != 0xff)
     {
-        ChipLogError(Ble, "Failed to infer own address type rc=%d", rc);
-        return;
+        ownAddrType = mm_ble_own_addr_type;
+        ChipLogProgress(Ble, "micromatter: forcing own_addr_type=%u", ownAddrType);
+    }
+    else
+    {
+        rc = ble_hs_id_infer_auto(0, &ownAddrType);
+        if (rc != 0)
+        {
+            ChipLogError(Ble, "Failed to infer own address type rc=%d", rc);
+            return;
+        }
     }
 
     rc = ble_gap_connect(ownAddrType, &addr, (timeout * 1000), NULL, ble_svr_gap_event, NULL);

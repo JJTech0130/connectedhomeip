@@ -95,6 +95,10 @@ using namespace chip::Credentials;
 using namespace chip::Crypto;
 using namespace chip::Tracing;
 
+/* micromatter: defined in main/mm_pair.cpp; reads a node's operational address out of
+   our own SRP server registration table. */
+extern "C" bool mm_lookup_operational(uint64_t node_id, char *addr_out, size_t addr_len, uint16_t *port_out);
+
 namespace chip {
 namespace Controller {
 
@@ -3911,6 +3915,28 @@ void DeviceCommissioner::PerformCommissioningStep(DeviceProxy * proxy, Commissio
             // not derivable from the transport type. They remain false (default) here.
             // TODO: Consider passing these through RendezvousParameters if available from SetUpCodePairer.
             mFallbackOperationalResolveResult.SetValue(result);
+        }
+        else
+        {
+            /* micromatter: BLE PASE yields no UDP address, so the fallback above has
+               nothing to cache and operational discovery would have to resolve
+               _matter._udp against our own DNS-SD server. We are the SRP server, so take
+               the address from the registration table instead. */
+            char addrStr[46];
+            uint16_t srpPort = 0;
+            if (mm_lookup_operational(proxy->GetDeviceId(), addrStr, sizeof(addrStr), &srpPort))
+            {
+                Inet::IPAddress srpAddr;
+                if (Inet::IPAddress::FromString(addrStr, srpAddr))
+                {
+                    ResolveResult result;
+                    result.address         = Transport::PeerAddress::UDP(srpAddr, srpPort);
+                    result.mrpRemoteConfig = proxy->GetSecureSession().Value()->GetRemoteMRPConfig();
+                    mFallbackOperationalResolveResult.SetValue(result);
+                    ChipLogProgress(Controller, "micromatter: operational fallback [%s]:%u from SRP table",
+                                    addrStr, srpPort);
+                }
+            }
         }
 #endif // CHIP_CONFIG_ENABLE_ADDRESS_RESOLVE_FALLBACK
         CommissioningStageComplete(CHIP_NO_ERROR);
